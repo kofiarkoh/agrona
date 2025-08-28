@@ -23,6 +23,7 @@ import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 
 import static java.nio.channels.FileChannel.MapMode.READ_ONLY;
@@ -39,6 +40,7 @@ public final class IoUtil
      * Size in bytes of a file page.
      */
     public static final int BLOCK_SIZE = 4 * 1024;
+    private static final byte[] FILLER_ZERO = new byte[BLOCK_SIZE];
 
     private static final byte[] FILLER = new byte[BLOCK_SIZE];
     private static final int MAP_READ_ONLY = 0;
@@ -57,43 +59,62 @@ public final class IoUtil
      * @param length      of the region to write.
      * @param value       to fill the region with.
      */
-    public static void fill(final FileChannel fileChannel, final long position, final long length, final byte value)
-    {
-        try
-        {
-            final byte[] filler;
-            if (0 != value)
-            {
-                filler = new byte[BLOCK_SIZE];
-                Arrays.fill(filler, value);
-            }
-            else
-            {
-                filler = FILLER;
-            }
+    public static CompletableFuture<Void> fill(final FileChannel fileChannel,
+                                               final long position,
+                                               final long length,
+                                               final byte value) {
+        final CompletableFuture<Void> cf = new CompletableFuture<>();
 
-            final ByteBuffer byteBuffer = ByteBuffer.wrap(filler);
-            fileChannel.position(position);
-
-            final int blocks = (int)(length / BLOCK_SIZE);
-            final int blockRemainder = (int)(length % BLOCK_SIZE);
-
-            for (int i = 0; i < blocks; i++)
-            {
-                byteBuffer.position(0);
-                fileChannel.write(byteBuffer);
+        Thread.ofVirtual().start(() -> {
+            try {
+                doFill(fileChannel, position, length, value);
+                cf.complete(null);
+            } catch (Throwable t) {
+                cf.completeExceptionally(t);
             }
+        });
 
-            if (blockRemainder > 0)
-            {
-                byteBuffer.position(0);
-                byteBuffer.limit(blockRemainder);
-                fileChannel.write(byteBuffer);
-            }
+        return cf;
+    }
+
+
+    private static void doFill(final FileChannel fileChannel,
+                               final long position,
+                               final long length,
+                               final byte value) throws IOException {
+        final byte[] blockBytes = (value == 0)
+                ? FILLER_ZERO
+                : filledBlock(value);
+
+        final ByteBuffer buf = ByteBuffer.wrap(blockBytes);
+        fileChannel.position(position);
+
+        final int fullBlocks = (int) (length / BLOCK_SIZE);
+        final int remainder  = (int) (length % BLOCK_SIZE);
+
+        // write full blocks
+        for (int i = 0; i < fullBlocks; i++) {
+            buf.position(0).limit(BLOCK_SIZE);
+            writeFully(fileChannel, buf);
         }
-        catch (final IOException ex)
-        {
-            LangUtil.rethrowUnchecked(ex);
+
+        // write tail
+        if (remainder > 0) {
+            buf.position(0).limit(remainder);
+            writeFully(fileChannel, buf);
+        }
+    }
+
+    private static byte[] filledBlock(byte value) {
+        byte[] b = new byte[BLOCK_SIZE];
+        Arrays.fill(b, value);
+        return b;
+    }
+
+    /** Ensure entire buffer is written (FileChannel.write may be partial). */
+    private static void writeFully(FileChannel ch, ByteBuffer buf) throws IOException {
+        while (buf.hasRemaining()) {
+            ch.write(buf);
         }
     }
 
@@ -196,7 +217,7 @@ public final class IoUtil
      * @param callback         to call if directory exists passing back absolute path and descriptionLabel.
      */
     public static void ensureDirectoryIsRecreated(
-        final File directory, final String descriptionLabel, final BiConsumer<String, String> callback)
+            final File directory, final String descriptionLabel, final BiConsumer<String, String> callback)
     {
         if (directory.exists())
         {
@@ -317,7 +338,7 @@ public final class IoUtil
      * @return {@link java.nio.MappedByteBuffer} for the file.
      */
     public static MappedByteBuffer mapExistingFile(
-        final File location, final String descriptionLabel, final long offset, final long length)
+            final File location, final String descriptionLabel, final long offset, final long length)
     {
         return mapExistingFile(location, READ_WRITE, descriptionLabel, offset, length);
     }
@@ -334,13 +355,13 @@ public final class IoUtil
      * @return {@link java.nio.MappedByteBuffer} for the file.
      */
     public static MappedByteBuffer mapExistingFile(
-        final File location, final FileChannel.MapMode mapMode, final String descriptionLabel)
+            final File location, final FileChannel.MapMode mapMode, final String descriptionLabel)
     {
         checkFileExists(location, descriptionLabel);
 
         MappedByteBuffer mappedByteBuffer = null;
         try (RandomAccessFile file = new RandomAccessFile(location, getFileMode(mapMode));
-            FileChannel channel = file.getChannel())
+             FileChannel channel = file.getChannel())
         {
             mappedByteBuffer = channel.map(mapMode, 0, channel.size());
         }
@@ -366,17 +387,17 @@ public final class IoUtil
      * @return {@link java.nio.MappedByteBuffer} for the file.
      */
     public static MappedByteBuffer mapExistingFile(
-        final File location,
-        final FileChannel.MapMode mapMode,
-        final String descriptionLabel,
-        final long offset,
-        final long length)
+            final File location,
+            final FileChannel.MapMode mapMode,
+            final String descriptionLabel,
+            final long offset,
+            final long length)
     {
         checkFileExists(location, descriptionLabel);
 
         MappedByteBuffer mappedByteBuffer = null;
         try (RandomAccessFile file = new RandomAccessFile(location, getFileMode(mapMode));
-            FileChannel channel = file.getChannel())
+             FileChannel channel = file.getChannel())
         {
             mappedByteBuffer = channel.map(mapMode, offset, length);
         }
@@ -520,3 +541,4 @@ public final class IoUtil
         return mode == READ_ONLY ? "r" : "rw";
     }
 }
+

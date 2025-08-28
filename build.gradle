@@ -180,7 +180,7 @@ subprojects {
         toolchain {
             languageVersion = JavaLanguageVersion.of(buildJavaVersion)
         }
-        sourceCompatibility = 17
+        sourceCompatibility = 21
     }
 
     tasks.withType(Sign).configureEach {
