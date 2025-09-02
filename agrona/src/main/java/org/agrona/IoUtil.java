@@ -57,44 +57,58 @@ public final class IoUtil
      * @param length      of the region to write.
      * @param value       to fill the region with.
      */
-    public static void fill(final FileChannel fileChannel, final long position, final long length, final byte value)
+    public static java.util.concurrent.CompletableFuture<Void> fill(
+        final FileChannel fileChannel, final long position, final long length, final byte value)
     {
-        try
+        final java.util.concurrent.CompletableFuture<Void> future = new java.util.concurrent.CompletableFuture<>();
+
+        Thread.startVirtualThread(() ->
         {
-            final byte[] filler;
-            if (0 != value)
+            try
             {
-                filler = new byte[BLOCK_SIZE];
-                Arrays.fill(filler, value);
+                final byte[] filler;
+                if (0 != value)
+                {
+                    filler = new byte[BLOCK_SIZE];
+                    Arrays.fill(filler, value);
+                }
+                else
+                {
+                    filler = FILLER;
+                }
+
+                final ByteBuffer byteBuffer = ByteBuffer.wrap(filler);
+                fileChannel.position(position);
+
+                final int blocks = (int)(length / BLOCK_SIZE);
+                final int blockRemainder = (int)(length % BLOCK_SIZE);
+
+                for (int i = 0; i < blocks; i++)
+                {
+                    byteBuffer.position(0);
+                    fileChannel.write(byteBuffer);
+                }
+
+                if (blockRemainder > 0)
+                {
+                    byteBuffer.position(0);
+                    byteBuffer.limit(blockRemainder);
+                    fileChannel.write(byteBuffer);
+                }
+
+                future.complete(null);
             }
-            else
+            catch (final IOException ex)
             {
-                filler = FILLER;
+                future.completeExceptionally(ex);
             }
-
-            final ByteBuffer byteBuffer = ByteBuffer.wrap(filler);
-            fileChannel.position(position);
-
-            final int blocks = (int)(length / BLOCK_SIZE);
-            final int blockRemainder = (int)(length % BLOCK_SIZE);
-
-            for (int i = 0; i < blocks; i++)
+            catch (final Throwable t)
             {
-                byteBuffer.position(0);
-                fileChannel.write(byteBuffer);
+                future.completeExceptionally(t);
             }
+        });
 
-            if (blockRemainder > 0)
-            {
-                byteBuffer.position(0);
-                byteBuffer.limit(blockRemainder);
-                fileChannel.write(byteBuffer);
-            }
-        }
-        catch (final IOException ex)
-        {
-            LangUtil.rethrowUnchecked(ex);
-        }
+        return future;
     }
 
     /**
